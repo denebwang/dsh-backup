@@ -9,14 +9,23 @@ dsh 宿主频繁发布 rc 列车（如 `0.1.0-rc.x` → `0.1.1-rc.x`），本插
 | 1 | peer ranges 匹配目标列车（npm semver prerelease 规则） | 人 + CI | 对照 `package.json` peerDependencies |
 | 2 | 零依赖桩 smoke 全绿（host 596 项 + settings 47 项 + client 62 项；Windows 下 smoke 574 项——36c/45b/47a 为 POSIX 专属，有平台守卫） | CI / 本地 | `node scripts/smoke.mjs && node scripts/smoke-settings.mjs && node scripts/smoke-client.mjs` |
 | 3 | 真实宿主 e2e 全绿（boot、HTML 预加载、settings seam、持久化） | compat 巡检 / 本地 | `node scripts/e2e-host.mjs` |
-| 4 | 浏览器面板渲染 + 核心动作可用（备份/保存/reset） | 发版前人工抽检一次 | 隔离环境 boot 后浏览器操作 |
+| 4 | 浏览器面板渲染 + 核心动作可用（备份/保存/reset） | 本地浏览器验收 + 人工抽检 | `node scripts/e2e-web.mjs` 自动验证入口和实际备份；保存/reset 的 UI 仍需人工抽检 |
 
 e2e 脚本的断言清单见 `scripts/e2e-host.mjs` 头注释；其中 **HTML 预加载官方 client 包**这条专门防"客户端列车陷阱"（见下）。
 
+真实宿主测试默认使用 `npm root -g` 下的 `@deepseek-ai/dsh`，本地 npm/pnpm 安装可用 `DSH_E2E_HOST_ROOT=/path/to/node_modules/@deepseek-ai/dsh node scripts/e2e-host.mjs` 指定。CLI 与严格会话解码器均从该安装解析，不依赖仓库内 `.e2e-host` 缓存。`Host compat` 同时在 PR 和每日巡检运行，自动更新兼容性 issue 仅限每日巡检。
+
 ## 版本矩阵
+
+#145 的发行版本核对、浏览器对照矩阵和一键验证方法见 [Web 兼容性调查](issue-145-web-compat.md)。
 
 | dsh-backup | 宿主列车 | 状态 | 备注 |
 |---|---|---|---|
+| **0.15.0-fork.3**（本 fork） | **0.3.0-rc.1** | ⚠️ 静态验收 + 本地 harness 通过；**未跑真机 e2e** | 合并上游 0.14.3→0.14.7（安全/恢复、Windows 启动器、有界体检、0.2.3 面板入口）+ 本 fork 特性；`engines.dsh` 与 6 个 peer 追加 `^0.3.0-rc.1`。本机（Windows / Node 24.21.0）：smoke 578/580、settings 47/47、client 63/63、client-slots 6/6、backup-tar 31/31、doctor 28/28、review 22/27——两条 smoke 与五条 review 失败在**上游 HEAD 与 fork 基线同样复现**（Windows 环境断言，非本次回归）。已核对受影响的 0.3.0 变更面：`settings.plugins.tab` 在 0.2.3-alpha.1 移除→改用 `plugins.bundle.config`；`ctx.tools.register(tool)` 签名不变；会话文件名代仍为 `session.v4.jsonl.zstd`（doctor 校准 v4 成立）；`dsh-commands / dsh-settings / dsh-fs / dsh-subprocess / dsh-tools / dsh-typert-protocol` 六个 peer 包在 rc1 均已发布。真机 e2e 与浏览器面板抽检待升级后补跑。 |
+| 0.14.6（上游） | **0.2.2-rc.5 / 0.2.3-alpha.2 / alpha.3** | Linux / Node 24.22.3 真实 Chromium 入口、备份及归档校验通过；rc.5 / alpha.3 宿主 e2e 各 75/75 | 新 Plugins 详情页面板 + 保留旧 Settings 标签；macOS 浏览器及 Windows 回归结果见本版 PR CI。alpha.1 官方安装在插件命令前因宿主缺少 `EntryValidationError` 导出失败，不声称兼容通过。 |
+| 0.14.5 | **0.2.2-rc.5**（Linux） | Linux 真宿主 e2e 75/75；Windows 覆盖见本版 PR 的 `Windows large backup` 检查 | #143：有界体检、未验证会话保留、真实损坏隔离、自动状态持久化。新增 Windows Doctor/归档/轮换回归；原报障文件未访问，浏览器交互未人工验证。 |
+| 0.14.4 | **0.2.2-rc.1**（Linux）；Windows subprocess **0.2.1-rc.3** | ✅ Linux 真机 e2e 71/71；Windows 大归档与恢复路径通过 | 发布 #141：Windows 访问冲突后通过宿主管理的 Node 启动器重试同一个 tar；修复字面量目录排除。Windows Server 2025 / Node 24.22.0 / GNU tar 1.35：3308 MiB、54000 个小文件，五种启动方式均通过；另验证 Unicode、排除规则、恢复校验及取消孙进程。原报告的 Windows 11 崩溃未复现，不能据此认定现场问题已彻底解决；完整 Windows TUI、macOS 和人工面板抽检不在本轮覆盖内。 |
+| 0.14.3 | **0.2.2-rc.1**（2026-11-09 npm latest） | ✅ 真机 e2e 71/71（Linux） | 发布 #139 的安全与恢复修复；内部备份目录排除、同一安装解析宿主与解码器。smoke 596 / settings 47 / client 62 / review regressions 26。0.2.1-rc.5 在同一运行时代码的 #139 中已验证 71/71；本轮未复测 Windows/macOS，人工面板抽检仍待执行。 |
 | 0.14.2 | 0.2.1-rc.2(同 0.14.0) | ✅ 真机 e2e 70/70 | 复核修复版：加密/解密改分块流式 + 写临时文件后原子 rename；补 setGithubToken descriptor + 反向断言；redactSyncChannel 补花括号；文案/守门/测试钩子收口。smoke 596 / settings 47 / client 62 / e2e 70。 |
 | 0.14.1 | 0.2.1-rc.2(同 0.14.0) | ✅ 真机 e2e 70/70 | 补发:npm 上的 0.14.0 先于 Codex 支持发布(tag 触发 publish workflow),0.14.1 把 Codex 聊天记录导入同步到 npm 轨道;smoke 596 / settings 47 / client 62 / e2e 70。代码面与仓库 tag v0.14.0 一致。 |
 | 0.14.0（**待发 npm**；本地验收 2026-10-18） | **0.2.1-rc.2**（rc.1 同列车，仅 release note 核对、未单独跑 e2e） | ✅ **真机 e2e 70/70（rc.2，2026-10-18）** | 备份文件夹 UX 重做（默认目录改名 `~/Desktop/DSH Backups`、每次备份写「使用说明.txt」、旧默认目录同盘自动改名，显式配置不动）+ 跟进 0.2.1 rc 列车。**零代码适配面**：六个 `@deepseek-ai/dsh-*` peer 包 alpha.5↔rc.2 **导出面逐包相同**（diff 仅依赖/peer 版本号随列车推进，含 cordis `~4.0.5-alpha.2`→`~4.0.5`、schemastery `~3.18.5-alpha.2`→`~3.18.5`）；该列车无 `session-format-v4-to-v5` 包，**格式代校准 v4 继续成立**；`engines.dsh` 优先规则不变（rc.2 宿主 `dsh-app-boot` 源码复核：`unmetRequirements()` 仍 `includePrerelease:true`、`engines.dsh` 自决）；真实 semver 实测 rc.1 / rc.2 均满足 `^0.2.0-rc.1`（默认规则不满足，与既有 alpha 列车一致——安装闸门按 includePrerelease 判定）。rc.1 release note 相关变更核对：① 插件启停/更新后依赖同步 + 可选热重载（本插件一键更新仍提示重启，文案已放宽为「面板没变化就重启」）；② 移除运行时 invariant 插件与 `./invariant` 导出（本插件未使用）；③ 子路径插件不再读独立 package.json（本插件入口经 exports `.` / `./client`，非子路径插件）；④ 插件安装结果显示真实版本 + 冷却期精确版本说明（与 #115 读回核对方向一致）；⑤ 凭据额外字段不再阻止启动（既有行为）。rc.2 仅新增 DeepSeek-V4.1-Flash-1017 与 Search/Fetch API，**无插件相关变更**。验收：真宿主 e2e **70/70**（基线 42 + 加密 7 / Rewind 7 / 外部导入 5 / 聊天导入 9 共 28 项）、smoke **587**（含迁移矩阵回归 36a–36d 旧默认目录改名边界 + 37 旧设置 `redact:'none'` 归一化 + 38 加密四项硬验收 + 39 导出/导入全链路 + 40 GFS 保留 + 41 操作锁/回收 + 42 磁盘占用/清理 + 43 每周调度 + 44 同步通道脱敏 + 45 about() 脱敏 + 46 配置管理 agent 工具 + 47 离线 CLI reinstall/sessions repair/recover-stale-lock + 48 本地 link/file 插件迁移 + 49 Profiles 管理 + 50 配置市场索引校验/预览/确认安装/供应链提示 + 51 外部 agent 导入（检测/预览/确认导入，MCP 只报告）+ 52 会话 Rewind 分叉 + 53 聊天记录导入(Claude Code)+ 54 聊天记录导入(Codex)(扫描/预览/导入为新会话,原数据零改动)|
@@ -51,6 +60,8 @@ e2e 脚本的断言清单见 `scripts/e2e-host.mjs` 头注释；其中 **HTML �
    - ⚠️ **`engines.dsh` 的地位在 0.2.1-alpha.4 变了（2026-10-16 读宿主实现核实）**：此前 `engines.dsh` 不参与判定（boot 与 CLI 都不读它）；**0.2.1-alpha.4 起，插件 manifest 若自有 `engines.dsh` 声明，就由它单独决定**（宿主 `dsh-app-boot` 的 `unmetRequirements()`：`Object.hasOwn(engines,"dsh")` 命中即 `return`，不再看 peerDependencies）；**未声明 `engines.dsh` 的插件沿用原 peer 规则**。对本插件**无实际影响**——我们的 `engines.dsh` 与 `@deepseek-ai/dsh-*` peers 声明**逐字符相同**，故两种规则下判定结果一致；已用真实 semver（`includePrerelease`）复算五条受支持列车（0.1.1-rc.2 / 0.1.5-rc.3 / 0.1.7-rc.2 / 0.2.0-rc.2 / 0.2.1-alpha.4）**全部满足**。**给其他插件作者的提醒**：升级到 0.2.1-alpha.4+ 后，`engines.dsh` 写窄了会被直接拒（且不再有 peers 兜底），声明时务必覆盖你实际支持的列车。
    - 由于 semver 对**带 prerelease 下界**的 caret 会把上界压到 `<下一个 minor>-0`（`^0.1.7-alpha.1` → `<0.2.0-0`），每个新 minor 列车都要**显式加一档范围**，`includePrerelease` 也救不了跨 minor 的场景（`0.2.0-rc.1` 不满足 `^0.1.7-alpha.1`，已用宿主自带 semver 复算确认）。
    附一条实测事实（dshworks 维护者 lroolle 交叉验证）：profile 安装走 pnpm 且 **`autoInstallPeers: false`**，profile 的 `node_modules` 里不会出现 `@deepseek-ai/dsh-*`，宿主包的 import 由 dsh 解析器指回宿主自身——所以插件放宽 peer 范围**不会**把宿主包拖进 profile（不必担心版本冲突）。
+
+8. **客户端标签页入口换了（0.2.3-alpha.1 起）**：宿主移除了 `settings.plugins.tab`，插件面板改挂在插件管理页的「本插件详情页」——slot `plugins.bundle.config`，按**包名** `key` 关联（上游 #145 / 0.14.6 修复）。只注册旧 slot 的客户端在新宿主上**不报错、面板直接消失**。本仓库 `src/client.js` 两个 slot 同时 `slots.inject`（宿主没声明的那条不会结算），回归防线是 `node --test scripts/client-slots.test.mjs`。0.3.0-rc.1 复核：`settings.plugins.tab` 已不存在，`plugins.bundle.config` 的 owner 为 `PluginConfigViewProps`。
 
 ## 升列车 SOP
 

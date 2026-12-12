@@ -180,3 +180,38 @@ console），导致 **watcher 与 OS 装配自挂载起从未运行**。排查�
 
 修复：wiring 开头 `forkDshHome = paths().dshHome`，三处调用改用该值并以三元短路，
 缺失时打日志跳过，不抛错。
+
+## 15. 上游 0.14.3→0.14.7 合并 + DSH 0.3.0-rc.1 兼容（2026-12-12）
+
+基线从上游 `0.14.2`（`f26e977`）推进到 `0.14.7`（`32b5de4`）。本 fork 版本 `0.15.0-fork.3`；
+§9 的"改动面"仍是相对 **0.14.2** 的历史记录，相对新基线的 fork 独有部分见下。
+
+### 15.1 上游带来的改动（对用户可见）
+
+| 上游版本 | 内容 | 对本机的影响 |
+|---|---|---|
+| 0.14.3（#139） | 恢复/导入路径穿越与符号链接防护、部分失败回滚、敏感回滚副本 0600 存 vault、tar/ZIP 深层凭据排除、操作锁事务、损坏时暂停轮换、备份目录在 DSH_HOME 内时整目录排除 | 安全面直接受益 |
+| 0.14.4（#141） | Windows 备份进程 `0xC0000005` 崩溃→宿主管理 Node 启动器重试一次并删未完成归档；退出码/程序路径/字节数诊断；修复含方括号路径的 GNU tar 排除失效 | **本机（Windows）主要收益** |
+| 0.14.5（#144） | 有界会话体检：超预算标"未验证"而非误判损坏；完整/未验证/不完整/致命 四态；警告落盘并在命令与面板可见；救援与迁移预检同口径 | 大会话不再被误隔离 |
+| 0.14.6（#146） | DSH 0.2.3-alpha.1 移除 `settings.plugins.tab` 后，面板改挂 `plugins.bundle.config`（插件详情页），旧标签页与连接失败降级页保留 | **0.3 兼容的硬前提** |
+| 0.14.7（#148） | Windows 被占用的启动日志不再阻断备份 | 本机（Windows） |
+
+冲突处理：`.github/workflows/*` 维持 fork 的"全部删除"（新增的 web-compat/windows-backup 一并删，
+本地脚本仍保留可手动跑）；`package.json` 保留 fork 包名/版本，其余自动合并；
+`lib/client.js` 由 `src/client.js` 重新构建（提交产物同步）。
+
+### 15.2 本 fork 为 0.3.0-rc.1 做的改动
+
+- `engines.dsh` 与 6 个 `@deepseek-ai/dsh-*` peer 追加 `^0.3.0-rc.1`（caret 上界 `<0.4.0-0`）。
+  旧范围最后一项 `^0.2.2-rc.1` 的上界是 `<0.3.0-0`，**不覆盖 0.3 线**，不加就会被启动期闸门整层跳过。
+- 客户端面板按 15.1 的 0.14.6 方式同时注册两个 slot（旧宿主只结算旧 slot，新宿主只结算新 slot）。
+- 无其它代码改动：本插件的宿主面只用 `ctx.commands / settings / tools(register) / subprocess / fs /
+  typert / launchEnvironment / webServer` 与 v4 会话文件，逐项在 0.3.0-rc.1 上核对无变化。
+
+### 15.3 验收口径
+
+本机 harness（Windows / Node 24.21.0）：smoke 578/580、settings 47/47、client 63/63、
+client-slots 6/6、backup-tar 31/31、doctor 28/28、review 22/27。
+两条 smoke 与五条 review 失败在**上游 0.14.7 与 fork 基线同样复现**（Windows 下 `.meta.json`
+的 home 断言与若干 POSIX 路径/权限用例），不是本次合并的回归。
+真机 e2e（`scripts/e2e-host.mjs`）与浏览器面板抽检**尚未在 0.3.0-rc.1 上跑**——升级后补跑。
