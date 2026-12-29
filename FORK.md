@@ -1,6 +1,8 @@
 # dsh-backup (fork) 行为说明
 
-上游：`@xiaoyuyu6420/dsh-backup@0.14.2`（MIT）。本 fork 版本号 `0.14.2-fork.1`，改动面见文末。
+本地 `@denebwang/dsh-backup@0.15.2-fork.1` 面向 DSH `^0.4.0-rc.1`，不支持 0.3。基于共同祖先 v0.14.8 整合 [上游 v0.15.1](https://github.com/xiaoyuyu6420/dsh-backup/tree/ef69251e6a7bef1485905c5c35770c296ba7fff3)（MIT）的归档回读校验、恢复回滚、面板回执及救援改进，保留本地触发层和包名，不启用上游 CI / 发布工作流。
+
+**第一次启动 0.4 之前**：退出所有 DSH 实例，离线复制 `<DSH_HOME>/storages/workspace.json`、同目录的 `schedule.json`（若使用 SQLite，备份对应数据库）及会话目录到独立位置，核验可读。回退时先停应用，再成套恢复旧副本；升级后的新增数据应另行保留。工作区会迁移到 v3，含 `environment/change` 的会话也可能被旧版拒绝。启动后延时快照与稳定基线都不能代替这份副本。参见[官方指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)。
 
 ## 1. 触发层（六路）
 
@@ -9,7 +11,7 @@
 | 定时自动 | 上游 | 每 `auto` 小时（宿主内） | `dsh-` | `keep`（10） | ✅ |
 | **配置变更** | fork | 配置写入后防抖 20s | `dsh-change-` | `changeKeep`（10） | ❌ 内部快照 |
 | **稳定基线** | fork | 连续 30 分钟无变更 | `dsh-baseline-` | 2 | ❌ 内部快照 |
-| 升级前 | 上游 | 宿主版本变化 | `dsh-pre-upgrade-` | 2 | ❌ |
+| 版本变化 | 上游 | 宿主启动后延时，或插件自身更新前 | `dsh-pre-upgrade-` | 2 | ❌ |
 | 恢复前 | 上游 | 每次 restore | `dsh-pre-restore-` | 上游自管 | ❌ |
 | **OS 兜底** | fork | 每小时（Windows 任务，DSH 关闭也跑） | `os-` | 脚本自管（14） | ❌ 完全不可见 |
 
@@ -17,7 +19,7 @@
 
 - `dsh-change-` 与 `dsh-baseline-` 故意做成「内部快照」——**不进用户列表、不参与主轮转、不被 latest 误选**，避免频繁改配置把定时备份挤掉。
 - `os-` 前缀不以 `dsh-` 开头，上游的归档扫描完全看不见它，两套轮转互不干扰。
-- **变更前状态**由「上一份快照」与「稳定基线」共同保证：任何一次变更发生时，手里一定有一份干净的变更前状态。
+- 变更后才触发快照；若尚未形成稳定基线或备份失败，不保证已有变更前副本。
 
 ## 2. 变更监听细节
 

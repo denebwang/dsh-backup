@@ -73,7 +73,7 @@ async function main() {
     },
     inject: (names, cb) => {
       // 新结构（#94 适配）：inject(['slots','locale']) 外层作用域 → inject(['remote'])
-      // 等 remote 服务就绪（其回调里 $mount）→ 嵌套 inject(['remote.backupPanel'])。
+      // 等 remote 服务就绪（其回调里 $mount）→ 嵌套 inject(['remote:backupPanel'])。
       // 桩模拟三服务都已就绪、同步回调。
       if (names.includes('slots') || names.includes('locale')) {
         cb({
@@ -87,7 +87,7 @@ async function main() {
       if (names.includes('remote')) {
         cb({ remote: { $mount: async (c) => { contributions.push(c); return async () => {}; } } });
       }
-      if (names.includes('remote.backupPanel')) scopedCallback = cb;
+      if (names.includes('remote:backupPanel')) scopedCallback = cb;
     },
   };
 

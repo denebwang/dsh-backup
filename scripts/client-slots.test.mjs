@@ -42,7 +42,7 @@ for (const seats of [
         },
         effect: fn => fn(),
         inject: (names, callback) => {
-          if (!(failMount && names.includes('remote.backupPanel'))) callback(scope);
+          if (!(failMount && names.includes('remote:backupPanel'))) callback(scope);
         },
       };
       plugin.apply(scope);

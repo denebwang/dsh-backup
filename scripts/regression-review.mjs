@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installSmokeStubs, makeCtx, mkTmpHome, makeTarGz, tarList, rmTemp } from './smoke.mjs';
 import { acquireLock, releaseLock, heartbeatLock } from '../lib/oplock.js';
+import { tarLiteralPattern } from '../lib/paths.js';
 import { buildZip, readZipEntry } from '../lib/zip.js';
 import { hostInstallation } from './host-installation.mjs';
 
@@ -21,6 +22,7 @@ let passed = 0;
 let failed = 0;
 let fixtures = [];
 const exists = (p) => fs.stat(p).then(() => true, () => false);
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
 
 async function setup(config = {}, extra = {}) {
   const t = await mkTmpHome(); fixtures.push(t.dir);
@@ -80,21 +82,26 @@ await test('host decoders and CLI resolve from the selected npm or pnpm installa
       await fs.writeFile(`${dir}/package.json`, JSON.stringify({ name: dir === root ? '@deepseek-ai/dsh' : path.basename(dir), main: 'index.js', version: layout, bin: { dsh: 'bin.js' } }));
       await fs.writeFile(`${dir}/index.js`, '');
     }
+    await fs.writeFile(`${root}/bin.js`, '');
     if (layout === 'pnpm') {
       await fs.mkdir(`${root}/node_modules/@deepseek-ai`, { recursive: true });
-      await fs.symlink(base, `${root}/node_modules/@deepseek-ai/dsh-base`, 'dir');
+      await fs.symlink(base, `${root}/node_modules/@deepseek-ai/dsh-base`, dirLink);
     }
     const resolved = hostInstallation(root);
     assert.equal(resolved.version, layout);
-    assert.equal(resolved.cli, `${root}/bin.js`);
-    assert.equal(resolved.session, `${modules}/dsh-session/index.js`);
-    assert.equal(resolved.catalog, `${modules}/dsh-session-format-catalog/index.js`);
+    assert.equal(resolved.cli, await fs.realpath(`${root}/bin.js`));
+    assert.equal(resolved.session, await fs.realpath(`${modules}/dsh-session/index.js`));
+    assert.equal(resolved.catalog, await fs.realpath(`${modules}/dsh-session-format-catalog/index.js`));
   }
 });
 
 await test('nested backup roots stay out of full, typed, encrypted archives and ZIP exports', async () => {
   // Literal glob characters must not broaden the exclusion to neighbouring data.
-  const t = await setup((t) => ({ destination: `${t.dsh}/skills/back[ups]*?` }));
+  // Windows forbids * and ? in filenames; [ups] still matches the u in backuZZ.
+  assert.equal(tarLiteralPattern('back[ups]*?', 'gnu'), 'back[[]ups[]][*][?]');
+  assert.equal(tarLiteralPattern('back[ups]*?', 'bsd'), 'back\\[ups\\]\\*\\?');
+  const literal = process.platform === 'win32' ? 'back[ups]ZZ' : 'back[ups]*?';
+  const t = await setup((t) => ({ destination: `${t.dsh}/skills/${literal}` }));
   await fs.mkdir(t.root, { recursive: true });
   await fs.writeFile(`${t.root}/old-backup.tar.gz`, 'previous archive');
   await fs.mkdir(`${t.root}/vault/preserved`, { recursive: true });
@@ -109,16 +116,16 @@ await test('nested backup roots stay out of full, typed, encrypted archives and 
       const meta = JSON.parse(await fs.readFile(`${result.path}.encrypted.json`, 'utf8'));
       await decryptFile(result.path, `${t.dir}/plain.tar.gz`, meta, options.password);
       const names = await tarList(t.dir, 'plain.tar.gz');
-      assert.equal(names.some((n) => n.includes('back[ups]*?')), false);
+      assert.equal(names.some((n) => n.includes(literal)), false);
     } else {
       const names = await tarList(t.root, path.basename(result.path));
-      assert.equal(names.some((n) => n.includes('back[ups]*?')), false);
+      assert.equal(names.some((n) => n.includes(literal)), false);
       assert.ok(names.includes('.dsh/skills/backuZZ/keep.txt'));
     }
   }
   const exp = await t.panel.exportConfig({});
   assert.equal(exp.ok, true, exp.summary);
-  await assert.rejects(readZipEntry(exp.path, 'skills/back[ups]*?/vault/preserved/private.txt'), /没有条目/);
+  await assert.rejects(readZipEntry(exp.path, `skills/${literal}/vault/preserved/private.txt`), /没有条目/);
   assert.equal((await readZipEntry(exp.path, 'skills/backuZZ/keep.txt')).toString(), 'keep me');
 });
 
@@ -127,7 +134,7 @@ await test('symlink aliases cannot hide a nested destination from archive exclus
   await fs.mkdir(`${t.dsh}/nested-backups`, { recursive: true });
   // setup may have created root while loading automatic state.
   await fs.rm(t.root, { recursive: true, force: true });
-  await fs.symlink(`${t.dsh}/nested-backups`, t.root, 'dir');
+  await fs.symlink(`${t.dsh}/nested-backups`, t.root, dirLink);
   await fs.writeFile(`${t.root}/private.txt`, 'synthetic private data');
   const b = await t.panel.backup();
   assert.equal(b.ok, true, b.summary);
@@ -241,10 +248,9 @@ await test('nested tar traversal and links cannot escape, and late failure rolls
 });
 
 await test('existing target symlinks are rejected before ZIP import', async () => {
-  if (process.platform === 'win32') { console.log('  symlink fixture skipped on Windows without developer-mode privileges'); return; }
   const t = await setup();
   await fs.mkdir(`${t.home}/outside`, { recursive: true });
-  await fs.symlink(`${t.home}/outside`, `${t.dsh}/skills`);
+  await fs.symlink(`${t.home}/outside`, `${t.dsh}/skills`, dirLink);
   const sourcePath = await bundle(t, { entries: [{ name: 'skills/escape.txt', data: Buffer.from('escape') }] });
   const r = await t.panel.importApply({ sourcePath, sections: ['skills'] });
   assert.equal(r.ok, false);
@@ -252,7 +258,10 @@ await test('existing target symlinks are rejected before ZIP import', async () =
 });
 
 await test('local plugin export/import roundtrip produces a usable file: package root', async () => {
-  const t = await setup();
+  // Windows cannot spawn npm.cmd directly. Route it to the real npm CLI without a shell.
+  const t = await setup({}, process.platform === 'win32' ? {
+    fake: { 'npm.cmd': [process.execPath, process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')] },
+  } : {});
   const local = `${t.home}/local-demo`;
   await fs.mkdir(local, { recursive: true });
   await fs.writeFile(`${local}/package.json`, JSON.stringify({ name: 'review-demo', version: '1.0.0' }));
@@ -277,7 +286,7 @@ await test('local plugin export/import roundtrip produces a usable file: package
   assert.equal(r.pluginsRestored.restored.length, 1);
   const pkg = JSON.parse(await fs.readFile(`${fresh.dsh}/profiles/web/package.json`, 'utf8'));
   const root = pkg.dependencies['review-demo'].slice('file:'.length);
-  assert.ok(root.startsWith(`${fresh.dsh}/local-plugins/`));
+  assert.ok(path.normalize(root).startsWith(path.join(fresh.dsh, 'local-plugins') + path.sep));
   assert.equal(JSON.parse(await fs.readFile(`${root}/package.json`, 'utf8')).name, 'review-demo');
   assert.equal(await fs.readFile(`${root}/index.js`, 'utf8'), 'module.exports = 42;\n');
 });
@@ -340,14 +349,26 @@ await test('plain ZIP and tar consistently redact nested, custom, and legacy ret
     await fs.mkdir(path.dirname(`${t.dsh}/${rel}`), { recursive: true });
     await fs.writeFile(`${t.dsh}/${rel}`, 'SYNTHETIC-SECRET');
   }
+  await fs.writeFile(`${t.dsh}/codes/A.txt`, 'public sibling');
   const b = await t.panel.backup();
   const e = await t.panel.exportConfig({});
   assert.equal(e.ok, true, e.summary);
   const names = await tarList(t.root, path.basename(b.path));
+  assert.ok(names.includes('.dsh/codes/A.txt'));
   for (const rel of secrets) {
     assert.equal(names.includes(`.dsh/${rel}`), false, rel);
     await assert.rejects(readZipEntry(e.path, rel), /没有条目/);
   }
+});
+
+await test('BSD tar refuses unsupported credential patterns before creating an archive', async () => {
+  const version = spawnSync('tar', ['--version'], { encoding: 'utf8' });
+  if (!/\b(?:bsdtar|libarchive)\b/i.test((version.stdout || '') + (version.stderr || ''))) return;
+  const t = await setup({ redact: ['codes/[[:alpha:]].txt'] });
+  await fs.mkdir(`${t.dsh}/codes`, { recursive: true });
+  await fs.writeFile(`${t.dsh}/codes/A.txt`, 'SYNTHETIC-SECRET');
+  await assert.rejects(t.panel.backup(), /不支持.*POSIX 字符类.*已停止备份/);
+  assert.equal((await fs.readdir(t.root)).some(name => name.endsWith('.tar.gz')), false);
 });
 
 await test('credential import rollback copies remain private and outside exported data', async () => {
@@ -372,7 +393,7 @@ await test('credential merge retention stays in vault and never enters later arc
   await fs.chmod(`${t.dsh}/.credentials.yaml`, 0o644);
   const r = await t.panel.restore(path.basename(b.path), false, ['credentials']);
   assert.equal(r.ok, true, r.summary);
-  assert.ok(r.kept.every((p) => p.startsWith(`${t.root}/vault/preserved/`)));
+  assert.ok(r.kept.every((p) => path.normalize(p).startsWith(path.join(t.root, 'vault', 'preserved') + path.sep)));
   assert.ok((await fs.readFile(r.kept[0], 'utf8')).includes('CURRENT-SECRET'));
   if (process.platform !== 'win32') assert.equal((await fs.stat(r.kept[0])).mode & 0o077, 0);
   const full = await t.panel.backup();

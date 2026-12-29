@@ -2,7 +2,7 @@
  * dsh-backup 冒烟测试（零依赖，跨平台）。
  *
  * 用 node:fs + node:child_process 模拟 DSH 的 fs / subprocess / commands /
- * tools / timer 服务接口，在临时目录中对 lib/index.js 跑完整场景：
+ * tools / std:timer 服务接口，在临时目录中对 lib/index.js 跑完整场景：
  * 备份 → 列表/校验 → 篡改数据 → 预览/恢复 → 损坏检测 → 恢复拒绝 →
  * 恶意归档拒绝（.. 段 / symlink 逃逸）→ 取消分类 → 定时持久化续跑
  * （按上次执行时间锚定）→ 轮换 → GitHub 凭据保留 → auto keep 可配 →
@@ -376,16 +376,9 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const REPO = path.resolve(HERE, '..');
 
 async function installSmokeStubs() {
-  // 提供 @deepseek-ai/dsh-tools 与 dsh-typert-protocol 桩（插件的运行时导入）。
-  const stubRoot = path.join(REPO, 'node_modules', '@deepseek-ai');
-  for (const pkg of ['dsh-tools', 'dsh-typert-protocol']) {
-    const stubDir = path.join(stubRoot, pkg);
-    await fs.mkdir(stubDir, { recursive: true });
-    const fixture = path.join(REPO, 'scripts', 'fixtures', pkg);
-    await fs.copyFile(path.join(fixture, 'package.json'), path.join(stubDir, 'package.json'));
-    await fs.copyFile(path.join(fixture, 'index.js'), path.join(stubDir, 'index.js'));
-  }
-
+  // Only redirect the plugin's imports in this process. Never overwrite pnpm-linked peers.
+  const { register } = await import('node:module');
+  register('./fixtures/smoke-loader.mjs', import.meta.url);
 }
 
 async function main() {
@@ -850,7 +843,7 @@ async function main() {
         const redacted16 = JSON.parse(await fs.readFile(`${env16.root}/${arch16}.redacted.json`, 'utf8'));
         ok(Array.isArray(redacted16.files) && redacted16.files.includes('.credentials.yaml'), '.redacted.json 边车记录脱敏清单');
         const meta16 = JSON.parse(await fs.readFile(`${env16.root}/${arch16}.meta.json`, 'utf8'));
-        ok(typeof meta16.home === 'string' && meta16.home === env16.home && typeof meta16.host === 'string', '.meta.json 边车含主机/家目录');
+        ok(typeof meta16.home === 'string' && meta16.home === env16.home.split(path.sep).join('/') && typeof meta16.host === 'string', '.meta.json 边车含主机/家目录');
         // 恢复（本机）：vault 自动还原凭据
         await fs.rm(env16.dsh, { recursive: true, force: true });
         const r16r = await mock16.handler('restore latest');
@@ -1206,7 +1199,12 @@ async function main() {
 
         // 空目标机恢复：整个 .dsh 删掉，rescue 独立拉回（vault 凭据还原）
         await fs.rm(env23.dsh, { recursive: true, force: true });
-        const res = r(['restore', 'latest', '--yes']);
+        const preview = r(['restore', 'latest']);
+        const exact = preview.stdout.match(/归档: (.+)/)?.[1]?.trim();
+        ok(preview.status === 0 && Boolean(exact), 'rescue previews the exact archive name');
+        const legacyApply = r(['restore', 'latest', '--yes']);
+        ok(legacyApply.status !== 0 && legacyApply.stderr.includes('完整归档文件名'), 'rescue refuses ambiguous latest confirmation');
+        const res = r(['restore', exact, '--yes']);
         ok(res.status === 0 && res.stdout.includes('恢复完成'), `rescue restore --yes: ${(res.stdout || res.stderr).split('\n').slice(0, 2).join(' | ')}`);
         ok(await fs.readFile(path.join(env23.dsh, 'settings.json'), 'utf8') === '{"a":1}', 'rescue 恢复出 settings.json');
         ok(await fs.readFile(path.join(env23.dsh, '.credentials.yaml'), 'utf8').then(() => true, () => false), 'rescue 从 vault 还原凭据');
@@ -1259,7 +1257,7 @@ async function main() {
         }
         ok(trainUpdated, 'lastTrain 已更新');
         const l24 = await mock24.handler('list');
-        ok(l24.text.includes('内部快照') && l24.text.includes('升级前快照'), 'list 分区展示内部快照');
+        ok(l24.text.includes('内部快照') && l24.text.includes('版本变化快照'), 'list 分区展示内部快照');
         ok(!(await listArchives(env24.root)).some((n) => n.startsWith('dsh-pre-upgrade-')), '用户备份列表不含内部快照');
         const preRestore24 = await mock24.handler(`restore ${preUpgrade[0].replace('.tar.gz', '')} --dry-run`);
         ok(preRestore24.kind === 'success' && preRestore24.text.includes('恢复预览'), '显式前缀可选中升级前快照');
@@ -1302,6 +1300,11 @@ async function main() {
         ok(!((await tarList(env24.root, qArchive)).some((e) => e.includes('raw-q/session.jsonl'))), '损坏会话文件不在归档内（目录壳可有）');
         const qMeta = JSON.parse(await fs.readFile(`${env24.root}/${qArchive}.meta.json`, 'utf8'));
         ok(Array.isArray(qMeta.quarantined) && qMeta.quarantined.some((p) => p.includes('raw-q')), 'meta.quarantined 记录隔离清单');
+        const panelQ = mock24.services.find(s => s.name === 'backupPanel');
+        const coverageQ = (await panelQ.status()).backups.find(b => b.name === qArchive);
+        ok(coverageQ?.coverage === 'incomplete' && coverageQ.quarantinedCount === 1, '文件校验通过时，面板仍收到真实归档的会话隔离计数');
+        const verifyQ = await panelQ.verify(qArchive);
+        ok(verifyQ.ok && verifyQ.summary.includes('1 个损坏会话文件未入档'), '校验归档不再把缺少会话的归档称为完整');
         const preQ = await mock24.handler(`restore ${qArchive.replace('.tar.gz', '')} --dry-run`);
         ok(preQ.kind === 'success' && preQ.text.includes('体检隔离'), '恢复预检提示隔离文件');
         const repQ = await mock24.tool().execute({ mode: 'doctor', selector: goodBk.replace('.tar.gz', ''), repair: true }, {});
@@ -1680,6 +1683,13 @@ async function main() {
         const u1b = await run29('update');
         ok(u1b.kind === 'error' && u1b.text.includes('1.0.0') && u1b.text.includes('9.9.9') && u1b.text.includes('--latest'),
           `更新未生效时如实报错并给出手动命令: ${u1b.text.split('\n').join(' | ').slice(0, 140)}`);
+        // (a3) 另一次执行返回 0，但该 profile 缺少已安装插件的 manifest。
+        await fs.rm(path.join(profDir, 'package.json'));
+        const unknown = await mock29.services.find(s => s.name === 'backupPanel').update();
+        ok(unknown.ok === false && unknown.updated === false && unknown.current === null
+          && unknown.latest === '9.9.9' && unknown.summary.includes('未能核实安装版本')
+          && unknown.summary.includes('dsh-pre-upgrade-') && !unknown.summary.includes('已更新到'),
+        `读不到实际版本时不把目标版本冒充结果，保留快照回执: ${unknown.summary.split('\n')[0]}`);
         // (b) 网络失败：check 与 update 都静默降级为可读错误，绝不抛异常阻断
         globalThis.fetch = async () => { throw new Error('ENOTFOUND registry.npmjs.org'); };
         const c2 = await run29('check-update');
@@ -1827,11 +1837,15 @@ async function main() {
       const mod = await import(new URL('../lib/index.js', import.meta.url).href);
       ok(mod.Config && typeof mod.Config.toJSON === 'function', '导出 Config 且可 toJSON（宿主取 schema 的判据）');
       const dict = mod.Config?.dict ?? {};
-      ok(['destination', 'keep', 'exclude', 'redact', 'githubRepo', 'updateCheck'].every((k) => k in dict), `Config 覆盖全部设置字段: ${Object.keys(dict).join(', ')}`);
+      const expectedFields = ['destination', 'keep', 'exclude', 'redact', 'githubRepo', 'updateCheck',
+        'gfsMonthly', 'gfsYearly', 'marketUrl', 'watchConfig', 'debounceSeconds', 'changeKeep',
+        'stableBaselineMinutes', 'osMinIntervalHours', 'enableSystemTask', 'keepTaskOnUninstall'];
+      ok(expectedFields.every((k) => k in dict), `Config 覆盖全部设置字段: ${Object.keys(dict).join(', ')}`);
       const volatileCount = Object.values(dict).filter((f) => f?.meta?.volatile === true).length;
       // 本地 schemastery 3.18.1 无 .volatile()（老载体），宿主 3.18.4 有——
       // 有则必须全标（否则设置表单里字段会整体消失），无则原样返回不报错。
-      ok(volatileCount === 0 || volatileCount === 6, `volatile 标注一致（本机 schemastery 支持时 ${volatileCount}/6）`);
+      const expectedVolatile = typeof mod.Config.volatile === 'function' ? Object.keys(dict).length : 0;
+      ok(volatileCount === expectedVolatile, `volatile 标注一致（${volatileCount}/${expectedVolatile}）`);
 
       // B. 新宿主模型（无 register，descriptor 由条目派生）→ 设置路由照常工作
       const envNew = await mkTmpHome();
@@ -2272,7 +2286,7 @@ async function main() {
         // 38c verify 免口令（sha256 算的是密文，完整性校验不需要口令）
         const vv38 = await panel38.verify('all', undefined);
         ok(vv38.ok === true && Array.isArray(vv38.results) && vv38.results.length > 0 && vv38.results.every((r) => r.ok), '38 verify all 免口令通过');
-        ok(String(vv38.summary).includes('加密归档：完整性校验无需口令'), '38 verify 提示「完整性校验无需口令」');
+        ok(String(vv38.summary).includes('解密参数格式有效；尚未验证口令'), '38 verify 区分密文/解密参数检查与口令认证');
 
         // 38d restore 口令错误 → 人话报错（不泄露 raw crypto 异常）
         const badR = await panel38.restore(undefined, false, undefined, undefined, 'wrong-pw');
@@ -2550,6 +2564,13 @@ async function main() {
         plugin(mock43.ctx, {});
         const panel43 = mock43.services.find((s) => s.name === 'backupPanel');
         const readAuto43 = async () => JSON.parse(await fs.readFile(`${env43.root}/auto.json`, 'utf8'));
+        // 等启动钩子首次记录列车，避免与面板同时 rename auto.json（Windows EPERM）。
+        for (let i = 0; i < 40; i += 1) {
+          try { if ((await readAuto43()).lastTrain) break; }
+          catch (err) { if (err.code !== 'ENOENT') throw err; }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        ok(!!(await readAuto43()).lastTrain, '43 启动状态已持久化');
         const sw = await panel43.setWeekly([{ day: 1, time: '03:30' }, { day: 4, time: '23:00' }]);
         ok(sw.ok === true && Array.isArray(sw.weekly) && sw.weekly.length === 2, '43 setWeekly 成功');
         let auto43 = await readAuto43();
@@ -2816,7 +2837,8 @@ async function main() {
           "console.log(t);",
         ].join('\n'));
         // packed + missing（假 npm 可用）
-        const mock48 = makeCtx({ home: env48.home, dsh: env48.dsh, fake: { npm: [process.execPath, fakeNpm48] } });
+        const npm48 = IS_WIN ? 'npm.cmd' : 'npm';
+        const mock48 = makeCtx({ home: env48.home, dsh: env48.dsh, fake: { [npm48]: [process.execPath, fakeNpm48] } });
         plugin(mock48.ctx, {});
         const panel48 = mock48.services.find((s) => s.name === 'backupPanel');
         const exp48 = await panel48.exportConfig({});
@@ -2828,7 +2850,7 @@ async function main() {
         ok(missing48 && missing48.status === 'missing', '48 gone 状态 missing（路径不存在）');
 
         // npm-missing：无 npm 回退保留原 spec
-        const mock48b = makeCtx({ home: env48.home, dsh: env48.dsh, missing: ['npm'] });
+        const mock48b = makeCtx({ home: env48.home, dsh: env48.dsh, missing: [npm48] });
         plugin(mock48b.ctx, {});
         const panel48b = mock48b.services.find((s) => s.name === 'backupPanel');
         const exp48b = await panel48b.exportConfig({});

@@ -4,3 +4,7 @@ node_modules/
 .ghtoken
 *.log
 CON
+*.tgz
+.DS_Store
+
+.release/
